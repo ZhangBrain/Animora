@@ -1,0 +1,87 @@
+# ============================================================
+# macOS / IDE
+# ============================================================
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# IntelliJ / Android Studio
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# VSCode — project-specific launch configs ARE useful to keep, but if you
+# don't want to share your personal launch.json, uncomment the next line.
+#.vscode/
+
+# Claude Code — settings.local.json holds per-user permissions and frequently
+# embeds shell command templates with API keys, tokens, etc. Project-level
+# `.claude/settings.json` is still allowed (see negation rule below).
+.claude/settings.local.json
+!.claude/settings.json
+.claude/projects/
+.claude/statsig/
+.claude/todos/
+
+# ============================================================
+# Secrets — never commit credentials. Use .env (gitignored) for real
+# values and .env.example for the template that ships with the repo.
+# ============================================================
+.env
+.env.*
+!.env.example
+**/credentials.json
+**/secrets.*
+*.key
+*.pem
+*.p12
+
+# ============================================================
+# Node / TypeScript (agent_service)
+# ============================================================
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.tsbuildinfo
+coverage/
+.nyc_output/
+
+# ============================================================
+# Flutter / Dart (studio)
+# ============================================================
+**/.dart_tool/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/doc/api/
+**/ios/Flutter/.last_build_id
+**/ios/Flutter/flutter_export_environment.sh
+**/macos/Flutter/ephemeral/
+**/macos/Flutter/Generated.xcconfig
+**/macos/Flutter/ephemeral.xcconfig
+**/linux/flutter/ephemeral/
+**/windows/flutter/ephemeral/
+**/build/
+**/.pub-cache/
+**/.pub/
+**/pubspec.lock
+
+# Flutter test coverage
+coverage/
+
+# ============================================================
+# Logs / temp files
+# ============================================================
+*.log
+*.tmp
+*.bak
+*.swp
+.tmp/
+.cache/

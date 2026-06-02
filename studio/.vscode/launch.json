@@ -1,0 +1,45 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Studio: Debug",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "flutterMode": "debug"
+    },
+    {
+      "name": "Studio: Profile",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "flutterMode": "profile"
+    },
+    {
+      "name": "Studio: Release",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "flutterMode": "release"
+    },
+    {
+      "name": "Studio: Unit & Widget Tests",
+      "type": "dart",
+      "request": "launch",
+      "program": "test/"
+    },
+    {
+      "name": "Studio: Integration Test (socket)",
+      "type": "dart",
+      "request": "launch",
+      "program": "integration_test/socket_integration_test.dart",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Dart: Attach to running Flutter",
+      "type": "dart",
+      "request": "attach"
+    }
+  ],
+  "compounds": []
+}
