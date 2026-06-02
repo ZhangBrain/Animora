@@ -5,6 +5,8 @@ import 'screens/home_screen.dart';
 import 'services/agent_service_manager.dart';
 import 'services/agent_socket_service.dart';
 import 'state/agent_state.dart';
+import 'state/studio_state/assets_controller.dart';
+import 'state/studio_state/document_controller.dart';
 
 void main() {
   runApp(const AnimoraStudioApp());
@@ -30,6 +32,12 @@ class AnimoraStudioApp extends StatelessWidget {
             ctx.read<AgentServiceManager>(),
             ctx.read<AgentSocketService>(),
           ),
+        ),
+        ChangeNotifierProvider<AssetsController>(
+          create: (_) => AssetsController(),
+        ),
+        ChangeNotifierProvider<DocumentController>(
+          create: (_) => DocumentController(),
         ),
       ],
       child: MaterialApp(
