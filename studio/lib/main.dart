@@ -13,7 +13,12 @@ void main() {
 }
 
 class AnimoraStudioApp extends StatelessWidget {
-  const AnimoraStudioApp({super.key});
+  final bool autoStartAgent;
+
+  const AnimoraStudioApp({
+    super.key,
+    this.autoStartAgent = true,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -31,6 +36,7 @@ class AnimoraStudioApp extends StatelessWidget {
           create: (ctx) => AgentState(
             ctx.read<AgentServiceManager>(),
             ctx.read<AgentSocketService>(),
+            autoStart: autoStartAgent,
           ),
         ),
         ChangeNotifierProvider<AssetsController>(

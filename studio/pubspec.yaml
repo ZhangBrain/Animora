@@ -41,6 +41,10 @@ dependencies:
   # State management for AgentState
   provider: ^6.1.2
 
+  # 2D game engine used to host the scene area so timeline effects
+  # can drive PositionComponent state (position/size/angle/opacity).
+  flame: ^1.18.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

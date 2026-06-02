@@ -31,8 +31,11 @@ enum AgentConnectionState {
 }
 
 class AgentSocketService {
+  static const _connectTimeout = Duration(seconds: 5);
+
   WebSocketChannel? _channel;
   StreamSubscription<dynamic>? _channelSub;
+  Timer? _connectTimer;
 
   final StreamController<AgentEnvelope> _eventController =
       StreamController<AgentEnvelope>.broadcast();
@@ -81,6 +84,12 @@ class AgentSocketService {
         onDone: _onDone,
         cancelOnError: false,
       );
+      _connectTimer = Timer(_connectTimeout, () {
+        if (_state != AgentConnectionState.connecting) return;
+        _lastError = 'Timed out waiting for agent_service handshake';
+        _tearDownChannel();
+        _setState(AgentConnectionState.error);
+      });
     } catch (e) {
       _lastError = 'Failed to open WebSocket: $e';
       _tearDownChannel();
@@ -98,6 +107,8 @@ class AgentSocketService {
   /// flipping the public state (e.g. when replacing a leaked channel or
   /// recovering from a sync open failure).
   void _tearDownChannel() {
+    _connectTimer?.cancel();
+    _connectTimer = null;
     _channelSub?.cancel();
     _channelSub = null;
     final ch = _channel;
@@ -144,6 +155,8 @@ class AgentSocketService {
       final envelope = AgentEnvelope.fromJson(Map<String, dynamic>.from(json));
       // First valid message = connected.
       if (_state != AgentConnectionState.connected) {
+        _connectTimer?.cancel();
+        _connectTimer = null;
         _setState(AgentConnectionState.connected);
       }
       _eventController.add(envelope);
@@ -153,13 +166,18 @@ class AgentSocketService {
   }
 
   void _onError(Object err, [StackTrace? stack]) {
+    _tearDownChannel();
     _lastError = err.toString();
     _setState(AgentConnectionState.error);
   }
 
   void _onDone() {
+    _tearDownChannel();
     if (_state == AgentConnectionState.connected) {
       _setState(AgentConnectionState.disconnected);
+    } else if (_state == AgentConnectionState.connecting) {
+      _lastError = 'agent_service closed the socket before handshake';
+      _setState(AgentConnectionState.error);
     }
   }
 

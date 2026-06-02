@@ -41,6 +41,7 @@ class AgentServiceManager {
   AgentServiceStatus _status = AgentServiceStatus.idle;
   String? _lastError;
   bool _disposed = false;
+  bool _stopping = false;
 
   final StreamController<AgentServiceStatus> _statusController =
       StreamController<AgentServiceStatus>.broadcast();
@@ -126,6 +127,7 @@ class AgentServiceManager {
 
     _setStatus(AgentServiceStatus.starting);
     _lastError = null;
+    _stopping = false;
 
     // Reuse an already-running service instead of spawning a duplicate.
     if (await _isServiceUp()) {
@@ -134,17 +136,20 @@ class AgentServiceManager {
     }
 
     try {
-      _process = await _spawnAgentService();
+      final process = await _spawnAgentService();
+      _process = process;
 
-      _forwardStream(_process!.stdout, 'stdout');
-      _forwardStream(_process!.stderr, 'stderr');
+      _forwardStream(process.stdout, 'stdout');
+      _forwardStream(process.stderr, 'stderr');
 
-      _process!.exitCode.then((code) {
-        if (_status == AgentServiceStatus.ready || _status == AgentServiceStatus.stopped) {
+      process.exitCode.then((code) {
+        if (_disposed || _stopping || _process != process) {
           return;
         }
-        _lastError = 'agent_service exited with code $code during startup';
+        _process = null;
+        _lastError = 'agent_service exited with code $code';
         _setStatus(AgentServiceStatus.failed);
+        _scheduleFailedRetry();
       });
 
       _setStatus(AgentServiceStatus.waitingForService);
@@ -219,6 +224,7 @@ class AgentServiceManager {
   }
 
   Future<void> stop() async {
+    _stopping = true;
     _pollTimer?.cancel();
     _startupTimer?.cancel();
     _retryTimer?.cancel();
@@ -278,7 +284,7 @@ class AgentServiceManager {
   void _scheduleFailedRetry() {
     _retryTimer?.cancel();
     _retryTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
-      if (_status != AgentServiceStatus.failed) {
+      if (_disposed || _status != AgentServiceStatus.failed) {
         timer.cancel();
         _retryTimer = null;
         return;
@@ -288,20 +294,30 @@ class AgentServiceManager {
         _retryTimer = null;
         _lastError = null;
         _setStatus(AgentServiceStatus.ready);
+        return;
       }
+
+      // If the service was one we spawned and it crashed, try to bring it
+      // back automatically. This also recovers from transient npx/node errors
+      // after the user fixes the environment.
+      await start();
     });
   }
 
   Future<bool> _isServiceUp() async {
+    HttpClient? client;
     try {
-      final client = HttpClient()..connectionTimeout = const Duration(seconds: 1);
+      client = HttpClient()..connectionTimeout = const Duration(seconds: 1);
       final req = await client.getUrl(Uri.parse('$_serviceUrl/health'));
       final resp = await req.close().timeout(const Duration(seconds: 1));
-      await resp.drain<void>();
-      client.close();
-      return resp.statusCode == 200;
+      final body = await resp.transform(utf8.decoder).join();
+      if (resp.statusCode != 200) return false;
+      final json = jsonDecode(body);
+      return json is Map && json['service'] == 'animora-agent-service';
     } catch (_) {
       return false;
+    } finally {
+      client?.close(force: true);
     }
   }
 

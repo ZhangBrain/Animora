@@ -47,19 +47,22 @@ class AgentState extends ChangeNotifier {
 
   static const int _maxLogEntries = 200;
 
-  AgentState(this._manager, this._service) {
+  AgentState(
+    this._manager,
+    this._service, {
+    bool autoStart = true,
+  }) {
     _serviceUrl = _manager.serviceUrl;
     _lifecycle = _lifecycleFor(_manager.status, _service.state);
-
-    // In widget-test runs, skip the auto-start / auto-connect entirely so
-    // the test framework doesn't trip on pending socket timers.
-    final isTest = Platform.environment['FLUTTER_TEST'] == 'true';
 
     _managerSub = _manager.statusStream.listen(_onManagerStatus);
     _socketSub = _service.connectionState.listen(_onSocketState);
     _eventSub = _service.events.listen(_onEvent);
 
-    if (isTest) {
+    // Widget tests can opt out explicitly so they don't spawn Node or leave
+    // pending socket timers. The environment check is kept as an extra guard
+    // for command-line test runners that set it.
+    if (!autoStart || Platform.environment['FLUTTER_TEST'] == 'true') {
       _lifecycle = AgentLifecycleState.idle;
       return;
     }
