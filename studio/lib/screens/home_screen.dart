@@ -36,7 +36,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   final TextEditingController _promptController = TextEditingController(
-    text: '做一个10秒产品介绍动画，展示一个AI报表工具',
+    text: '做一个10秒产品介绍动画，Logo在场景左侧作sine曲线移动到中间',
   );
 
   /// Last plan we pushed into DocumentController. Used to dedupe —

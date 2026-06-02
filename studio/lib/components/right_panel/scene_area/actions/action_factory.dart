@@ -6,6 +6,7 @@ import 'animora_action.dart';
 import 'bounce_action.dart';
 import 'camera_zoom_action.dart';
 import 'fade_action.dart';
+import 'lifecycle_action.dart';
 import 'move_action.dart';
 import 'rotate_action.dart';
 import 'scale_action.dart';
@@ -62,6 +63,10 @@ class ActionFactory {
         );
       case 'typewriter':
         return TypewriterAction(duration: duration, easing: easing);
+      case 'load':
+        return LoadAction(duration: duration, easing: easing);
+      case 'remove':
+        return RemoveAction(duration: duration, easing: easing);
       case 'bounce':
         return BounceAction(
           duration: duration,

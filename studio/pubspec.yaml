@@ -45,6 +45,12 @@ dependencies:
   # can drive PositionComponent state (position/size/angle/opacity).
   flame: ^1.18.0
 
+  # System file picker for the asset library. On macOS this surfaces
+  # NSOpenPanel filtered to image types; the app sandbox is disabled
+  # (see macos/Runner/*.entitlements) so user-selected files can be
+  # read directly.
+  image_picker: ^1.1.2
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

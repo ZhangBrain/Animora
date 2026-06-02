@@ -1,11 +1,20 @@
 // Time-driven Action runner. A sequence holds an ordered list of
 // (startAt, action, target) entries; each frame, when the sequence's
-// elapsed time crosses an entry's startAt, that entry's effect is
-// constructed via AnimoraAction.effectFor(target) and added to the
-// target component so Flame's own effect system drives the animation
-// to completion. The sequence itself is a Component so it can be
-// attached to the world (or any parent) and receive update ticks
-// automatically — the caller doesn't have to call anything per frame.
+// elapsed time crosses an entry's startAt, the entry is dispatched
+// based on its action type:
+//
+//   NodeAnimoraAction   → effectFor(target) is added to the target
+//                         component, Flame's own effect controller
+//                         drives the animation to completion.
+//   SceneAnimoraAction  → run(world, target) is called once; the
+//                         action mutates the world (e.g. adds/removes
+//                         a node).
+//   CameraAnimoraAction → not supported here (camera target isn't
+//                         addressed via a BaseNode).
+//
+// The sequence itself is a Component so it can be attached to the
+// world (or any parent) and receive update ticks automatically — the
+// caller doesn't have to call anything per frame.
 //
 // Not auto-played. Whoever owns the SceneGame (today: nobody — the
 // timeline is static) is responsible for adding an ActionSequence to
@@ -26,7 +35,7 @@ class TimedAction {
 
   /// Seconds from the moment the sequence starts running.
   final double startAt;
-  final NodeAnimoraAction action;
+  final AnimoraAction action;
   final BaseNode target;
 
   bool _started = false;
@@ -34,9 +43,15 @@ class TimedAction {
 }
 
 class ActionSequence extends Component {
-  ActionSequence(this.entries);
+  ActionSequence(this.entries, {this.world});
 
   final List<TimedAction> entries;
+
+  /// The Component that owns all targets. Used by SceneAnimoraAction
+  /// entries (e.g. LoadAction adds a target to this). Falls back to
+  /// the sequence's own parent when null, which is normally the
+  /// world the sequence is added to.
+  final Component? world;
 
   double _elapsed = 0;
   bool _complete = false;
@@ -56,6 +71,10 @@ class ActionSequence extends Component {
 
   bool get isComplete => _complete;
 
+  Component get _world {
+    return world ?? parent ?? this;
+  }
+
   @override
   void update(double dt) {
     super.update(dt);
@@ -64,12 +83,23 @@ class ActionSequence extends Component {
     for (final entry in entries) {
       if (entry._started) continue;
       if (_elapsed < entry.startAt) continue;
-      entry.target.add(entry.action.effectFor(entry.target));
+      _dispatch(entry);
       entry._started = true;
     }
     if (entries.every((e) => e._started)) {
       _complete = true;
     }
+  }
+
+  void _dispatch(TimedAction entry) {
+    final action = entry.action;
+    if (action is SceneAnimoraAction) {
+      action.run(_world, entry.target);
+    } else if (action is NodeAnimoraAction) {
+      entry.target.add(action.effectFor(entry.target));
+    }
+    // CameraAnimoraAction is intentionally unhandled here — it has
+    // no per-node target semantics in this model.
   }
 }
 
@@ -80,6 +110,7 @@ class ActionSequence extends Component {
 ActionSequence? actionSequenceFromDsl({
   required List<dynamic> timeline,
   required Map<String, BaseNode> nodesById,
+  Component? world,
 }) {
   final entries = <TimedAction>[];
   for (final raw in timeline.whereType<Map>()) {
@@ -89,7 +120,8 @@ ActionSequence? actionSequenceFromDsl({
     final target = nodesById[targetId];
     if (target == null) continue;
     final action = ActionFactory.fromDsl(entry);
-    if (action is! NodeAnimoraAction) continue;
+    if (action == null) continue;
+    if (action is CameraAnimoraAction) continue;
     final startAt = _readDouble(
       entry['at'] ?? entry['startAt'] ?? entry['startTime'],
       fallback: 0,
@@ -100,7 +132,7 @@ ActionSequence? actionSequenceFromDsl({
   }
   if (entries.isEmpty) return null;
   entries.sort((a, b) => a.startAt.compareTo(b.startAt));
-  return ActionSequence(entries);
+  return ActionSequence(entries, world: world);
 }
 
 double _readDouble(dynamic v, {required double fallback}) {

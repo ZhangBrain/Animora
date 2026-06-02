@@ -16,6 +16,7 @@ class AssetsController extends ChangeNotifier {
       id: 'asset_logo',
       type: 'image',
       name: 'logo.png',
+      label: 'Logo',
       width: 512,
       height: 512,
       description: '公司Logo',
@@ -34,14 +35,49 @@ class AssetsController extends ChangeNotifier {
 
   // ----- Mutations -----
 
-  void add() {
-    final idx = _assets.length + 1;
+  /// Append a new asset. Called by the asset editor popup on save.
+  void addAsset({
+    required String name,
+    required String label,
+    required String description,
+    String? filePath,
+    int width = 512,
+    int height = 512,
+  }) {
     _assets.add(StudioAsset(
       id: 'asset_${DateTime.now().millisecondsSinceEpoch}',
       type: 'image',
-      name: 'asset_$idx.png',
-      description: '',
+      name: name,
+      label: label,
+      description: description,
+      filePath: filePath,
+      width: width,
+      height: height,
     ));
+    notifyListeners();
+  }
+
+  /// Patch the editable fields of an existing asset. Fields left null
+  /// are preserved.
+  void updateAsset(
+    String id, {
+    String? name,
+    String? label,
+    String? description,
+    String? filePath,
+    int? width,
+    int? height,
+  }) {
+    final idx = _assets.indexWhere((a) => a.id == id);
+    if (idx == -1) return;
+    _assets[idx] = _assets[idx].copyWith(
+      name: name,
+      label: label,
+      description: description,
+      filePath: filePath,
+      width: width,
+      height: height,
+    );
     notifyListeners();
   }
 
