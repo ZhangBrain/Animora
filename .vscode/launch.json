@@ -1,0 +1,124 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    // ============================================================
+    // agent_service — Node / TypeScript
+    // cwd points at ./agent_service so npm/npx/ts-node resolve
+    // correctly. VSCode's debug env strips PATH, so we hardcode the
+    // Homebrew-installed runtimeExecutable paths explicitly.
+    // ============================================================
+    {
+      "name": "agent_service: Dev (Socket Server)",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "/opt/homebrew/bin/npm",
+      "runtimeArgs": ["run", "dev"],
+      "cwd": "${workspaceFolder}/agent_service",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
+    },
+    {
+      "name": "agent_service: Debug test_llm.ts",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "/opt/homebrew/bin/ts-node",
+      "args": ["--cwd-mode", "test/test_llm.ts"],
+      "cwd": "${workspaceFolder}/agent_service",
+      "env": {
+        "DEBUG_LLM": "true"
+      },
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
+    },
+    {
+      "name": "agent_service: Debug test_socket_client.ts",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "/opt/homebrew/bin/ts-node",
+      "args": ["test/test_socket_client.ts"],
+      "cwd": "${workspaceFolder}/agent_service",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
+    },
+    {
+      "name": "agent_service: Attach",
+      "type": "node",
+      "request": "attach",
+      "port": 9229,
+      "address": "localhost",
+      "skipFiles": ["<node_internals>/**"]
+    },
+
+    // ============================================================
+    // studio — Flutter / Dart
+    // cwd: ./studio so the Dart/Flutter extension finds pubspec.yaml.
+    // program paths are relative to that cwd.
+    //
+    // NOTE: if Flutter project resolution still complains, open
+    // Animora.code-workspace (multi-root) instead of this folder —
+    // the extension then sees ./studio as a real workspace folder.
+    // ============================================================
+    {
+      "name": "Studio: Debug",
+      "request": "launch",
+      "type": "dart",
+      "cwd": "${workspaceFolder}/studio",
+      "program": "lib/main.dart",
+      "flutterMode": "debug"
+    },
+    {
+      "name": "Studio: Profile",
+      "request": "launch",
+      "type": "dart",
+      "cwd": "${workspaceFolder}/studio",
+      "program": "lib/main.dart",
+      "flutterMode": "profile"
+    },
+    {
+      "name": "Studio: Release",
+      "request": "launch",
+      "type": "dart",
+      "cwd": "${workspaceFolder}/studio",
+      "program": "lib/main.dart",
+      "flutterMode": "release"
+    },
+    {
+      "name": "Studio: Unit & Widget Tests",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "${workspaceFolder}/studio",
+      "program": "test/"
+    },
+    {
+      "name": "Studio: Integration Test (socket)",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "${workspaceFolder}/studio",
+      "program": "integration_test/socket_integration_test.dart",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Studio: Attach to running Flutter",
+      "type": "dart",
+      "request": "attach"
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Full Stack: agent_service + Studio (Debug)",
+      "configurations": [
+        "agent_service: Dev (Socket Server)",
+        "Studio: Debug"
+      ],
+      "stopAll": true
+    },
+    {
+      "name": "Backend + Integration Test",
+      "configurations": [
+        "agent_service: Dev (Socket Server)",
+        "Studio: Integration Test (socket)"
+      ],
+      "stopAll": true
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "folders": [
+    {
+      "name": "Animora (root)",
+      "path": "."
+    },
+    {
+      "name": "agent_service",
+      "path": "agent_service"
+    },
+    {
+      "name": "studio",
+      "path": "studio"
+    }
+  ],
+  "settings": {
+    "dart.projectSearchDepth": 2,
+    "files.associations": {
+      "**/*.graphql": "graphql"
+    }
+  },
+  "launch": {
+    "configurations": [],
+    "compounds": []
+  },
+  "extensions": {
+    "recommendations": [
+      "dart-code.dart-code",
+      "dart-code.flutter",
+      "ms-vscode.vscode-typescript-next"
+    ]
+  }
+}
