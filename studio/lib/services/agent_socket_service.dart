@@ -21,6 +21,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:web_socket_channel/status.dart' as ws_status;
 
 import '../models/agent_models.dart';
+import 'agent_logger.dart';
 
 /// Connection state surfaced to the UI.
 enum AgentConnectionState {
@@ -36,6 +37,7 @@ class AgentSocketService {
   WebSocketChannel? _channel;
   StreamSubscription<dynamic>? _channelSub;
   Timer? _connectTimer;
+  final Map<String, AgentError> _lastErrorByRequest = {};
 
   final StreamController<AgentEnvelope> _eventController =
       StreamController<AgentEnvelope>.broadcast();
@@ -74,6 +76,7 @@ class AgentSocketService {
     _serverUrl = url;
     _setState(AgentConnectionState.connecting);
     _lastError = null;
+    AgentLogger.conn('connecting to $wsUrl');
 
     try {
       final ch = WebSocketChannel.connect(Uri.parse(wsUrl));
@@ -87,11 +90,13 @@ class AgentSocketService {
       _connectTimer = Timer(_connectTimeout, () {
         if (_state != AgentConnectionState.connecting) return;
         _lastError = 'Timed out waiting for agent_service handshake';
+        AgentLogger.err('connect: handshake timed out after ${_connectTimeout.inSeconds}s');
         _tearDownChannel();
         _setState(AgentConnectionState.error);
       });
     } catch (e) {
       _lastError = 'Failed to open WebSocket: $e';
+      AgentLogger.err('connect: failed to open WebSocket', e);
       _tearDownChannel();
       _setState(AgentConnectionState.error);
     }
@@ -100,6 +105,7 @@ class AgentSocketService {
   void disconnect() {
     _tearDownChannel();
     _setState(AgentConnectionState.disconnected);
+    AgentLogger.conn('disconnected (manual)');
   }
 
   /// Cancel the subscription and close the sink, but DON'T broadcast a state
@@ -140,11 +146,42 @@ class AgentSocketService {
     final ch = _channel;
     if (ch == null) {
       _lastError = 'Not connected to agent_service';
+      AgentLogger.err('send: not connected, dropping $type');
       _setState(AgentConnectionState.error);
       return;
     }
     final msg = {'type': type, ...payload};
-    ch.sink.add(jsonEncode(msg));
+    final encoded = jsonEncode(msg);
+    if (AgentLogger.verbose) {
+      AgentLogger.req('→ $type ${AgentLogger.truncate(encoded, max: 400)}');
+    } else {
+      // Summary line: type + key fields (requestId always, plus
+      // prompt/assets for generate.animation so the operator can
+      // confirm what the studio sent).
+      final summary = _summarizeRequest(type, payload);
+      AgentLogger.req('→ $type $summary');
+    }
+    ch.sink.add(encoded);
+  }
+
+  String _summarizeRequest(String type, Map<String, dynamic> payload) {
+    final rid = payload['requestId'] ?? '-';
+    switch (type) {
+      case 'generate.animation':
+        final prompt = payload['prompt'] as String? ?? '';
+        final assets = (payload['assets'] as List?)?.length ?? 0;
+        return '{req=$rid, prompt="${AgentLogger.truncate(prompt)}", assets=$assets}';
+      case 'edit.animation':
+        return '{req=$rid}';
+      case 'repair.plan':
+        return '{req=$rid}';
+      case 'cancel.request':
+        return '{req=$rid}';
+      case 'ping':
+        return '{}';
+      default:
+        return '{req=$rid}';
+    }
   }
 
   void _onMessage(dynamic data) {
@@ -158,25 +195,86 @@ class AgentSocketService {
         _connectTimer?.cancel();
         _connectTimer = null;
         _setState(AgentConnectionState.connected);
+        AgentLogger.conn('connected; first message type=${envelope.type}');
       }
+      if (AgentLogger.verbose) {
+        AgentLogger.rx(
+            '← ${envelope.type} req=${envelope.requestId} ${AgentLogger.truncate(jsonEncode(envelope.payload ?? const {}), max: 300)}');
+      } else {
+        AgentLogger.rx(_summarizeIncoming(envelope));
+      }
+      _rememberOutcomeError(envelope);
       _eventController.add(envelope);
     } catch (e) {
       _lastError = 'Failed to parse envelope: $e';
+      AgentLogger.err('rx: failed to parse envelope', e);
+    }
+  }
+
+  String _summarizeIncoming(AgentEnvelope env) {
+    final p = env.payload ?? const <String, dynamic>{};
+    switch (env.type) {
+      case 'agent.ready':
+        return '← ${env.type} {service=${p['service']}, version=${p['version']}, llmReady=${p['llmReady']}}';
+      case 'agent.progress':
+        return '← ${env.type} {stage=${p['stage']}, msg="${AgentLogger.truncate(p['message'] as String? ?? '')}"}';
+      case 'agent.llm.success':
+      case AgentEventTypes.planGenerated:
+        final plan = p['plan'];
+        final hasNotes = p['repairNotes'] != null;
+        return '← ${env.type} {planBytes=${plan is Map ? jsonEncode(plan).length : 0}, repairNotes=$hasNotes}';
+      case 'agent.llm.failure':
+      case 'agent.llm.timeout':
+      case 'agent.request.timeout':
+      case 'agent.internal.error':
+        final e = env.error;
+        return '← ${env.type} {code=${e?.code}, msg="${AgentLogger.truncate(e?.message ?? '')}"}';
+      case 'agent.done':
+        final rememberedError = _lastErrorByRequest[env.requestId];
+        final errorSummary = p['success'] == false && rememberedError != null
+            ? ', error=${rememberedError.code}: "${AgentLogger.truncate(rememberedError.message)}"'
+            : '';
+        return '← ${env.type} {resultType=${p['resultType']}, success=${p['success']}$errorSummary}';
+      case 'agent.cancelled':
+        return '← ${env.type} {cancelled=${p['cancelled']}}';
+      case 'agent.dsl.patch':
+        return '← ${env.type} {patchOps=${(p['patch'] as List?)?.length ?? 0}}';
+      default:
+        return '← ${env.type}';
+    }
+  }
+
+  void _rememberOutcomeError(AgentEnvelope env) {
+    if (env.error != null) {
+      _lastErrorByRequest[env.requestId] = env.error!;
+      return;
+    }
+    if (env.type == AgentEventTypes.llmSuccess ||
+        env.type == AgentEventTypes.planGenerated) {
+      _lastErrorByRequest.remove(env.requestId);
+      return;
+    }
+    if (env.type == AgentEventTypes.done ||
+        env.type == AgentEventTypes.cancelled) {
+      _lastErrorByRequest.remove(env.requestId);
     }
   }
 
   void _onError(Object err, [StackTrace? stack]) {
     _tearDownChannel();
     _lastError = err.toString();
+    AgentLogger.err('socket error', err);
     _setState(AgentConnectionState.error);
   }
 
   void _onDone() {
     _tearDownChannel();
     if (_state == AgentConnectionState.connected) {
+      AgentLogger.conn('server closed the socket');
       _setState(AgentConnectionState.disconnected);
     } else if (_state == AgentConnectionState.connecting) {
       _lastError = 'agent_service closed the socket before handshake';
+      AgentLogger.err('connect: server closed socket before handshake');
       _setState(AgentConnectionState.error);
     }
   }

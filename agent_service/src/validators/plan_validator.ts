@@ -1,7 +1,6 @@
 // Plan and DSL Validator
 // Validates Animation Plans and DSLs before sending to Studio
 
-import { z } from 'zod';
 import { AnimationPlanSchema } from '../schemas/animation_plan.schema';
 import { AnimationDSLSchema } from '../schemas/animation_dsl.schema';
 
@@ -18,20 +17,6 @@ export interface ValidationResult {
     message: string;
   }>;
 }
-
-// Supported actions
-const SUPPORTED_ACTIONS = [
-  'fadeIn',
-  'fadeOut',
-  'moveTo',
-  'scaleTo',
-  'rotateTo',
-  'slideIn',
-  'slideOut',
-  'typewriter',
-  'bounce',
-  'cameraZoom',
-];
 
 export class PlanValidator {
   /**
@@ -165,14 +150,14 @@ export class PlanValidator {
       )
     );
     for (const action of validDSL.timeline) {
-      if (!objectIds.has(action.target)) {
+      if (!objectIds.has(action.targetId)) {
         errors.push({
           code: 'TARGET_NOT_FOUND',
-          path: `timeline[${validDSL.timeline.indexOf(action)}].target`,
-          message: `Target "${action.target}" does not exist in any scene`,
+          path: `timeline[${validDSL.timeline.indexOf(action)}].targetId`,
+          message: `Target "${action.targetId}" does not exist in any scene`,
         });
       }
-      if (!validDSL.scenes.some((s) => s.id === action.sceneId)) {
+      if (action.sceneId && !validDSL.scenes.some((s) => s.id === action.sceneId)) {
         errors.push({
           code: 'SCENE_NOT_FOUND',
           path: `timeline[${validDSL.timeline.indexOf(action)}].sceneId`,

@@ -68,12 +68,36 @@ export const CancelRequestSchema = z.object({
 });
 
 // Agent message types
+//
+// Outcomes (mutually exclusive, all terminated by `agent.done`):
+//   - agent.llm.success       — LLM call returned a plan that passed
+//                               validation/repair. payload: { plan, repairNotes? }
+//   - agent.llm.failure       — LLM call itself failed (network, auth,
+//                               API error). error: { code: 'LLM_ERROR', ... }
+//   - agent.llm.timeout       — Single LLM call exceeded the per-call
+//                               timeout. error: { code: 'LLM_TIMEOUT', ... }
+//   - agent.request.timeout   — The whole generate request (including
+//                               repair loops) exceeded the request
+//                               timeout. error: { code: 'REQUEST_TIMEOUT', ... }
+//   - agent.internal.error    — Server-side issue not attributable to
+//                               the LLM (schema validation, repair
+//                               limit, etc.). error: { code, ... }
+//
+// Lifecycle:
+//   - agent.ready             — emitted on connect, not request-scoped
+//   - agent.progress          — in-flight status updates
+//   - agent.done              — terminal: every request ends with this
+//   - agent.cancelled         — request cancelled by the client
+//   - agent.dsl.patch         — edit-flow output (P1, not yet wired)
 export type AgentMessageType =
   | 'agent.ready'
   | 'agent.progress'
-  | 'agent.plan.generated'
   | 'agent.dsl.patch'
-  | 'agent.error'
+  | 'agent.llm.success'
+  | 'agent.llm.failure'
+  | 'agent.llm.timeout'
+  | 'agent.request.timeout'
+  | 'agent.internal.error'
   | 'agent.done'
   | 'agent.cancelled';
 

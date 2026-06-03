@@ -13,9 +13,24 @@
 //
 // Agent -> Studio (events):
 //   { "id": "msg_xxx", "requestId": "req_xxx" | "system",
-//     "type": "agent.ready" | "agent.progress" | "agent.plan.generated" |
-//             "agent.dsl.patch" | "agent.error" | "agent.done" | "agent.cancelled",
+//     "type": "agent.ready" | "agent.progress" | "agent.dsl.patch" |
+//             "agent.llm.success" | 'agent.llm.failure' | 'agent.llm.timeout' |
+//             'agent.request.timeout' | 'agent.internal.error' |
+//             "agent.done" | "agent.cancelled",
 //     "timestamp": 12345, "payload": {...} | null, "error": {...} | null }
+//
+// Outcomes (one per request, before the terminal `agent.done`):
+//   agent.llm.success       — LLM call returned a plan that passed
+//                             validation/repair.
+//   agent.llm.failure       — LLM call itself failed (network/auth).
+//   agent.llm.timeout       — Single LLM call exceeded the per-call
+//                             timeout (60s).
+//   agent.request.timeout   — The whole generate request (including
+//                             repair loops) exceeded the request
+//                             timeout (120s).
+//   agent.internal.error    — Server-side issue not attributable to
+//                             the LLM (schema validation, repair
+//                             limit, etc.).
 
 import { createServer, IncomingMessage, Server as HttpServer, ServerResponse } from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -27,6 +42,23 @@ import {
   AgentMessage,
   ErrorMessage,
 } from '../schemas/socket_message.schema';
+
+/**
+ * Thrown by the request-level timeout race in `handleGenerateAnimation`
+ * when the entire generate call (including repair loops) exceeds
+ * `REQUEST_TIMEOUT_MS`. Caught at the top of the catch block to emit
+ * `agent.request.timeout`.
+ */
+class RequestTimeoutError extends Error {
+  readonly code = 'REQUEST_TIMEOUT' as const;
+  constructor(public readonly timeoutMs: number) {
+    super(`Request exceeded ${timeoutMs}ms`);
+    this.name = 'RequestTimeoutError';
+  }
+}
+
+const REQUEST_TIMEOUT_MS = 120_000;
+const PROTOCOL_VERSION = 2;
 
 export class SocketServer {
   private wss: WebSocketServer | null = null;
@@ -65,6 +97,7 @@ export class SocketServer {
         status: 'ok',
         service: 'animora-agent-service',
         version: '1.0.0',
+        protocolVersion: PROTOCOL_VERSION,
         llmConfigured: llmClient.isConfigured(),
         activeRequests: this.activeRequests.size,
         timestamp: Date.now(),
@@ -84,6 +117,7 @@ export class SocketServer {
       payload: {
         service: 'animora-agent-service',
         version: '1.0.0',
+        protocolVersion: PROTOCOL_VERSION,
         llmReady: llmClient.isConfigured(),
       },
     });
@@ -147,9 +181,10 @@ export class SocketServer {
     try {
       const parseResult = GenerateAnimationRequestSchema.safeParse(data);
       if (!parseResult.success) {
-        this.sendError(socket, requestId, 'INVALID_REQUEST',
+        this.sendInternalError(socket, requestId, 'INVALID_REQUEST',
           `Invalid request: ${parseResult.error.issues.map(i => i.message).join(', ')}`,
           false);
+        this.sendDone(socket, requestId, 'error');
         return;
       }
 
@@ -158,8 +193,9 @@ export class SocketServer {
       this.sendProgress(socket, requestId, 'understanding', '解析动画需求...');
 
       if (!await this.ensureLLMConfigured()) {
-        this.sendError(socket, requestId, 'LLM_NOT_CONFIGURED',
+        this.sendInternalError(socket, requestId, 'LLM_NOT_CONFIGURED',
           'No API key found. Set MINIMAX_API_KEY or ANTHROPIC_API_KEY in .env', false);
+        this.sendDone(socket, requestId, 'error');
         return;
       }
 
@@ -167,33 +203,90 @@ export class SocketServer {
 
       this.sendProgress(socket, requestId, 'planning', '正在生成动画计划...');
 
-      const result = await this.graph.generatePlan({
-        prompt: request.prompt,
-        project: request.project,
-        assets: request.assets,
-        capabilities: request.capabilities,
+      // Race the whole generate call against a request-level timeout
+      // so a stuck or hung LLM doesn't tie up the request forever. The
+      // per-call LLM timeout in tools.ts is shorter (60s) and handles
+      // a single slow call; this one (120s) covers the whole graph,
+      // including up to 2 repair attempts.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new RequestTimeoutError(REQUEST_TIMEOUT_MS)),
+          REQUEST_TIMEOUT_MS,
+        );
       });
+
+      let result: Awaited<ReturnType<typeof this.graph.generatePlan>>;
+      try {
+        result = await Promise.race([
+          this.graph.generatePlan({
+            prompt: request.prompt,
+            project: request.project,
+            assets: request.assets,
+            capabilities: request.capabilities,
+          }),
+          timeoutPromise,
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
 
       if (abortController.signal.aborted) return;
 
       if (result.error) {
-        this.sendError(socket, requestId, result.error.code, result.error.message, result.error.retryable);
+        this.dispatchGraphError(socket, requestId, result.error);
         this.sendDone(socket, requestId, 'error');
       } else {
         this.sendProgress(socket, requestId, 'validating', '校验动画结构...');
         this.sendProgress(socket, requestId, 'completed', '动画生成完成');
 
-        this.sendPlanGenerated(socket, requestId, result.plan as object, result.repairNotes);
+        this.sendLLMSuccess(socket, requestId, result.plan as object, result.repairNotes);
         this.sendDone(socket, requestId, 'plan');
       }
 
     } catch (error) {
+      // The request-level timeout race rejects with RequestTimeoutError
+      // — pick it out before the generic catch so we emit the
+      // request-scoped event type rather than the generic internal one.
+      if (error instanceof RequestTimeoutError) {
+        this.sendRequestTimeout(socket, requestId, error.message);
+        this.sendDone(socket, requestId, 'timeout');
+        return;
+      }
       console.error('[SocketServer] Error in handleGenerateAnimation:', error);
-      this.sendError(socket, requestId, 'INTERNAL_ERROR',
+      this.sendInternalError(socket, requestId, 'INTERNAL_ERROR',
         error instanceof Error ? error.message : 'Unknown error', true);
       this.sendDone(socket, requestId, 'error');
     } finally {
       this.activeRequests.delete(requestId);
+    }
+  }
+
+  /**
+   * Maps a graph-level error to the right WS event type:
+   *   LLM_TIMEOUT     -> agent.llm.timeout
+   *   LLM_ERROR       -> agent.llm.failure
+   *   anything else   -> agent.internal.error
+   *
+   * The split lets the studio show a "the model is slow / failed"
+   * distinction in its UI instead of lumping everything into a single
+   * generic error.
+   */
+  private dispatchGraphError(
+    socket: WebSocket,
+    requestId: string,
+    err: { code: string; message: string; retryable?: boolean },
+  ): void {
+    switch (err.code) {
+      case 'LLM_TIMEOUT':
+        this.sendLLMTimeout(socket, requestId, err.message, err.retryable);
+        return;
+      case 'LLM_ERROR':
+        this.sendLLMFailure(socket, requestId, err.message, err.retryable);
+        return;
+      default:
+        this.sendInternalError(socket, requestId, err.code, err.message, err.retryable);
+        return;
     }
   }
 
@@ -205,12 +298,14 @@ export class SocketServer {
     try {
       const parseResult = EditAnimationRequestSchema.safeParse(data);
       if (!parseResult.success) {
-        this.sendError(socket, requestId, 'INVALID_REQUEST', 'Invalid edit request format', false);
+        this.sendInternalError(socket, requestId, 'INVALID_REQUEST', 'Invalid edit request format', false);
+        this.sendDone(socket, requestId, 'error');
         return;
       }
       this.sendProgress(socket, requestId, 'understanding', '理解修改意图...');
       if (!await this.ensureLLMConfigured()) {
-        this.sendError(socket, requestId, 'LLM_NOT_CONFIGURED', 'No API key found', false);
+        this.sendInternalError(socket, requestId, 'LLM_NOT_CONFIGURED', 'No API key found', false);
+        this.sendDone(socket, requestId, 'error');
         return;
       }
       this.sendProgress(socket, requestId, 'editing', '生成修改 patch...');
@@ -218,7 +313,7 @@ export class SocketServer {
       this.sendDone(socket, requestId, 'patch');
     } catch (error) {
       console.error('[SocketServer] Error in handleEditAnimation:', error);
-      this.sendError(socket, requestId, 'INTERNAL_ERROR',
+      this.sendInternalError(socket, requestId, 'INTERNAL_ERROR',
         error instanceof Error ? error.message : 'Unknown error', true);
     }
   }
@@ -234,7 +329,7 @@ export class SocketServer {
       this.sendDone(socket, requestId, 'repaired');
     } catch (error) {
       console.error('[SocketServer] Error in handleRepairPlan:', error);
-      this.sendError(socket, requestId, 'INTERNAL_ERROR',
+      this.sendInternalError(socket, requestId, 'INTERNAL_ERROR',
         error instanceof Error ? error.message : 'Unknown error', true);
     }
   }
@@ -249,7 +344,7 @@ export class SocketServer {
       this.sendDone(socket, requestId, 'rewritten');
     } catch (error) {
       console.error('[SocketServer] Error in handleRewriteCopy:', error);
-      this.sendError(socket, requestId, 'INTERNAL_ERROR',
+      this.sendInternalError(socket, requestId, 'INTERNAL_ERROR',
         error instanceof Error ? error.message : 'Unknown error', true);
     }
   }
@@ -260,7 +355,7 @@ export class SocketServer {
   private async handleCancelRequest(socket: WebSocket, data: unknown): Promise<void> {
     const requestId = this.extractRequestId(data);
     if (!requestId) {
-      this.sendError(socket, 'unknown', 'INVALID_REQUEST', 'Missing requestId', false);
+      this.sendInternalError(socket, 'unknown', 'INVALID_REQUEST', 'Missing requestId', false);
       return;
     }
     const controller = this.activeRequests.get(requestId);
@@ -325,11 +420,72 @@ export class SocketServer {
     });
   }
 
-  private sendPlanGenerated(socket: WebSocket, requestId: string, plan: object, repairNotes?: string): void {
+  /**
+   * Outcome: LLM returned a plan that passed validation/repair. The
+   * studio pulls `payload.plan` into DocumentController.
+   */
+  private sendLLMSuccess(socket: WebSocket, requestId: string, plan: object, repairNotes?: string): void {
     this.sendToSocket(socket, {
-      type: 'agent.plan.generated',
+      type: 'agent.llm.success',
       requestId,
       payload: { plan, repairNotes },
+    });
+  }
+
+  /**
+   * Outcome: the LLM call itself failed (network blip, bad API key,
+   * upstream 5xx). Distinct from `agent.llm.timeout` so the studio
+   * can show "the model failed" vs "the model is slow".
+   */
+  private sendLLMFailure(socket: WebSocket, requestId: string, message: string, retryable?: boolean): void {
+    this.sendToSocket(socket, {
+      type: 'agent.llm.failure',
+      requestId,
+      payload: null,
+      error: { code: 'LLM_ERROR', message, retryable },
+    });
+  }
+
+  /**
+   * Outcome: a single LLM call exceeded the per-call timeout
+   * (60s in tools.ts). The graph then bubbles the error up; this
+   * is the wire-level representation.
+   */
+  private sendLLMTimeout(socket: WebSocket, requestId: string, message: string, retryable?: boolean): void {
+    this.sendToSocket(socket, {
+      type: 'agent.llm.timeout',
+      requestId,
+      payload: null,
+      error: { code: 'LLM_TIMEOUT', message, retryable },
+    });
+  }
+
+  /**
+   * Outcome: the entire request — including validation and up to 2
+   * repair attempts — exceeded the request-level timeout (120s).
+   * Distinct from `agent.llm.timeout` so the studio can show
+   * "the request took too long" rather than blaming the LLM alone.
+   */
+  private sendRequestTimeout(socket: WebSocket, requestId: string, message: string): void {
+    this.sendToSocket(socket, {
+      type: 'agent.request.timeout',
+      requestId,
+      payload: null,
+      error: { code: 'REQUEST_TIMEOUT', message, retryable: true },
+    });
+  }
+
+  /**
+   * Outcome: server-side issue not attributable to the LLM —
+   * schema validation failed, repair limit exceeded, request body
+   * invalid, etc. The error.code is the specific failure.
+   */
+  private sendInternalError(socket: WebSocket, requestId: string, code: string, message: string, retryable?: boolean): void {
+    this.sendToSocket(socket, {
+      type: 'agent.internal.error',
+      requestId,
+      payload: null,
+      error: { code, message, retryable },
     });
   }
 
@@ -345,17 +501,7 @@ export class SocketServer {
     this.sendToSocket(socket, {
       type: 'agent.done',
       requestId,
-      payload: { resultType, success: resultType !== 'error' },
-    });
-  }
-
-  private sendError(socket: WebSocket, requestId: string, code: string, message: string, retryable: boolean): void {
-    const error: ErrorMessage = { code, message, retryable };
-    this.sendToSocket(socket, {
-      type: 'agent.error',
-      requestId,
-      payload: null,
-      error,
+      payload: { resultType, success: resultType !== 'error' && resultType !== 'timeout' },
     });
   }
 

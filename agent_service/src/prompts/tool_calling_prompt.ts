@@ -1,5 +1,9 @@
 // Animation DSL Tool Calling Prompt
-// Prompts LLM to use action tools to compose animations
+//
+// Tells the LLM the exact field names the Studio consumes. Every
+// parameter listed below matches what `ActionFactory.fromDsl` reads
+// in `studio/lib/components/right_panel/scene_area/actions/` — if
+// you rename a field here, rename it there in the same commit.
 
 export function buildToolCallingPrompt(
   prompt: string,
@@ -45,48 +49,61 @@ ${assets.length > 0
 }
 
 ## Available Action Tools
-Use these tools to compose your animation:
+Every timeline entry has the same envelope: \`action\`, \`targetId\`,
+\`at\`, \`duration\`, \`easing\`. The per-action extra fields are
+listed under each action.
 
-### fadeIn
-Fade an object in from invisible to visible
-Parameters: target, start, duration, easing
-
-### fadeOut
-Fade an object out to invisible
-Parameters: target, start, duration, easing
+### fadeIn / fadeOut
+Fade an object in/out of visibility.
+Fields: targetId, at, duration, easing
+Direction (fadeIn/fadeOut) is implied by the action name.
 
 ### moveTo
-Move an object to a new position
-Parameters: target, start, duration, toX, toY, easing
+Move an object to an absolute position.
+Fields: targetId, at, duration, easing, toX, toY
 
 ### scaleTo
-Scale an object to a new size
-Parameters: target, start, duration, scaleX, scaleY, easing
+Scale an object uniformly.
+Fields: targetId, at, duration, easing, factor (multiplier, e.g. 1.5)
 
 ### rotateTo
-Rotate an object to a new angle
-Parameters: target, start, duration, toAngle, easing
+Rotate an object to an absolute angle in degrees.
+Fields: targetId, at, duration, easing, degrees
 
-### slideIn
-Slide an object in from off-screen
-Parameters: target, start, duration, direction, distance, easing
-Directions: left, right, top, bottom
-
-### slideOut
-Slide an object out to off-screen
-Parameters: target, start, duration, direction, distance, easing
+### slideIn / slideOut
+Slide an object in from off-canvas / out beyond the canvas.
+Fields: targetId, at, duration, easing, direction, distance
+Direction is one of: left, right, up, down.
 
 ### typewriter
-Reveal text character by character
-Parameters: target, start, duration, easing
+Reveal text character by character. The target must be a text object.
+Fields: targetId, at, duration, easing
 
 ### bounce
-Make an object bounce with elastic effect
-Parameters: target, start, duration, scale, delay, easing
+Make an object bounce with a damped sine wave. Mutates the target's y
+position only; x is left alone.
+Fields: targetId, at, duration, easing, amplitude, period, decay
+amplitude is pixels (DSL canvas units), period is seconds/cycle,
+decay is the exponential envelope coefficient.
 
 ### cameraZoom
-Zoom the camera in or out
-Parameters: start, duration, toScale, originX, originY, easing
+Zoom the camera in or out around the viewfinder. Does not target a
+specific node; the agent-service side skips camera entries when
+building a node-level Sequence.
+Fields: at, duration, easing, zoom (multiplier, 1.0 = no zoom)
+
+### load
+Add a scene object to the world at \`at\`. Use to defer an element's
+appearance past the start of a scene.
+Fields: targetId, at
+
+### remove
+Remove a scene object from the world at \`at\`. Use to take an
+element off-canvas before the scene ends.
+Fields: targetId, at
+
+## Easing values
+'easeIn', 'easeOut', 'easeInOut', 'linear'
 
 ## Constraints
 - Max ${capabilities.maxScenes} scenes
@@ -114,6 +131,8 @@ Parameters: start, duration, toScale, originX, originY, easing
    - Use easeOut for entrances (feels natural)
    - Use easeIn for exits
    - Stagger animations by 0.2-0.4s for visual interest
+   - Use \`load\` to bring an element in later than the start of a
+     scene, and \`remove\` to take it out before the scene ends.
 
 4. **Typical Combinations**:
    - Logo entrance: fadeIn + scaleTo together
@@ -126,6 +145,7 @@ Parameters: start, duration, toScale, originX, originY, easing
 Generate a JSON object with this structure:
 
 {
+  "version": "0.2",
   "canvas": {
     "width": ${canvasWidth},
     "height": ${canvasHeight},
@@ -134,7 +154,7 @@ Generate a JSON object with this structure:
     "backgroundColor": "#0F172A"
   },
   "assets": [
-    { "id": "asset_ref", "type": "image", "name": "filename.png", "description": "..." }
+    { "id": "asset_ref", "type": "image", "name": "filename.png", "description": "...", "label": "..." }
   ],
   "scenes": [
     {
@@ -148,14 +168,20 @@ Generate a JSON object with this structure:
     }
   ],
   "timeline": [
-    { "id": "action_1", "sceneId": "scene_1", "target": "obj_1", "action": "fadeIn", "start": 0.5, "duration": 0.6, "easing": "easeOut" }
+    { "id": "action_1", "targetId": "obj_1", "action": "fadeIn", "at": 0.5, "duration": 0.6, "easing": "easeOut" },
+    { "id": "action_2", "targetId": "obj_1", "action": "moveTo", "at": 1.2, "duration": 0.4, "toX": 540, "toY": 500, "easing": "easeInOut" },
+    { "id": "action_3", "targetId": "obj_2", "action": "bounce", "at": 2.0, "duration": 1.5, "amplitude": 30, "period": 0.4, "decay": 3 }
   ]
 }
 
 IMPORTANT:
 - Return ONLY the JSON object, no markdown formatting
+- Use \`targetId\` (NOT \`target\`) and \`at\` (NOT \`start\`) in every
+  timeline entry
 - Ensure scene durations sum to exactly ${project.duration} seconds
 - All object IDs referenced in timeline must exist in scenes
 - All action types must be from the available tools list
+- For \`load\`/\`remove\`, the target object should already be
+  declared in the scene's \`objects\` array
 `;
 }

@@ -58,7 +58,7 @@ class _HomeScreenState extends State<HomeScreen> {
     agent.generateAnimation(
       prompt: prompt,
       project: const ProjectSpec(
-        aspectRatio: '9:16',
+        aspectRatio: '16:9',
         duration: 10,
         style: 'tech',
       ),

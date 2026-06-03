@@ -6,6 +6,7 @@ import {
   callGenerateDSLTool,
   callValidateDSLTool,
   callRepairDSLTool,
+  LLMTimeoutError,
 } from './tools';
 
 export async function generateDSLNode(
@@ -41,6 +42,19 @@ export async function generateDSLNode(
       stage: 'validating' as const,
     };
   } catch (error) {
+    // Per-call LLM timeout — distinct from a generic LLM error so
+    // the studio can show "the model is slow" rather than "the model
+    // failed". socket_server.ts maps this to `agent.llm.timeout`.
+    if (error instanceof LLMTimeoutError) {
+      return {
+        error: {
+          code: 'LLM_TIMEOUT',
+          message: error.message,
+          retryable: true,
+        },
+        stage: 'error' as const,
+      };
+    }
     return {
       error: {
         code: 'LLM_ERROR',

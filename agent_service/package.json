@@ -8,6 +8,7 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
+    "test:dsl": "ts-node test/dsl_convert.test.ts",
     "test:socket": "ts-node test/test_socket_client.ts",
     "test:llm": "ts-node test/test_llm.ts",
     "debug:llm": "DEBUG_LLM=true ts-node test/test_llm.ts",

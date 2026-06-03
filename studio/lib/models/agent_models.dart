@@ -1,6 +1,55 @@
 // Agent message models
 // Mirrors the socket envelope schema defined in agent_service/src/schemas/socket_message.schema.ts
 
+/// Discriminator constants for the `type` field on every envelope.
+/// Centralized so call sites don't have to remember string literals
+/// and the studio can be cross-checked against the WS protocol.
+class AgentEventTypes {
+  /// Emitted on connect (not request-scoped).
+  static const String ready = 'agent.ready';
+
+  /// In-flight progress (no terminal semantics).
+  static const String progress = 'agent.progress';
+
+  /// Edit-flow output (P1, not yet wired into the UI).
+  static const String dslPatch = 'agent.dsl.patch';
+
+  // -- Outcomes (one per request, before the terminal `done`) --
+
+  /// LLM call returned a plan that passed validation/repair.
+  /// Payload: `{ plan, repairNotes? }`.
+  static const String llmSuccess = 'agent.llm.success';
+
+  /// Legacy success event emitted by older agent_service builds.
+  /// Kept for compatibility so Studio can still consume a stale
+  /// service already listening on 30011.
+  static const String planGenerated = 'agent.plan.generated';
+
+  /// LLM call itself failed (network, auth, upstream 5xx).
+  /// Error code: `LLM_ERROR`.
+  static const String llmFailure = 'agent.llm.failure';
+
+  /// Single LLM call exceeded the per-call timeout (60s).
+  /// Error code: `LLM_TIMEOUT`.
+  static const String llmTimeout = 'agent.llm.timeout';
+
+  /// The whole request (including repair loops) exceeded 120s.
+  /// Error code: `REQUEST_TIMEOUT`.
+  static const String requestTimeout = 'agent.request.timeout';
+
+  /// Server-side issue not attributable to the LLM (schema validation,
+  /// repair limit, request body invalid, etc.). Error code varies.
+  static const String internalError = 'agent.internal.error';
+
+  // -- Lifecycle --
+
+  /// Terminal — emitted after every request outcome.
+  static const String done = 'agent.done';
+
+  /// Request was cancelled by the client.
+  static const String cancelled = 'agent.cancelled';
+}
+
 class AgentError {
   final String code;
   final String message;

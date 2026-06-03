@@ -7,6 +7,14 @@
 // size, so world coordinates ARE the DSL coordinates. The Viewfinder
 // then scales that logical view to whatever pixel size the GameWidget
 // gets from the outer AspectRatio.
+//
+// Once all BaseNodes are in the world, onLoad also builds the
+// runtime ActionSequence for the plan's timeline and hands it back
+// to the caller via `onSequenceReady`. The caller (SceneCanvas) pushes
+// it into DocumentController so a future play button can attach it
+// to a world to start playback. The sequence is built without a
+// world reference — it's resolved from `parent` at play time, so it
+// stays valid across SceneGame rebuilds.
 
 import 'package:flame/camera.dart';
 import 'package:flame/components.dart';
@@ -14,6 +22,7 @@ import 'package:flame/events.dart';
 import 'package:flame/game.dart';
 import 'package:flutter/painting.dart' show Color;
 
+import 'actions/sequence.dart';
 import 'nodes/background_node.dart';
 import 'nodes/base_node.dart';
 import 'nodes/node_factory.dart';
@@ -25,6 +34,8 @@ class SceneGame extends FlameGame with TapCallbacks {
     required this.onObjectTap,
     this.selectedObjectId,
     required this.dimensions,
+    this.timeline = const [],
+    this.onSequenceReady,
   });
 
   final Map<String, dynamic> scene;
@@ -32,6 +43,15 @@ class SceneGame extends FlameGame with TapCallbacks {
   final void Function(String? id) onObjectTap;
   final String? selectedObjectId;
   final Vector2 dimensions;
+
+  /// Raw timeline entries from `plan['timeline']`. Used to build the
+  /// ActionSequence once all BaseNodes are in the world.
+  final List<dynamic> timeline;
+
+  /// Fires once per onLoad, after the sequence is built. Receives
+  /// `null` if the timeline is empty or all entries are unresolvable
+  /// (unknown action / unknown targetId).
+  final void Function(ActionSequence? sequence)? onSequenceReady;
 
   @override
   Color backgroundColor() => bgColor;
@@ -60,6 +80,22 @@ class SceneGame extends FlameGame with TapCallbacks {
       node.selected = node.id.isNotEmpty && node.id == selectedObjectId;
       world.add(node);
     }
+
+    _buildAndHandOffSequence();
+  }
+
+  void _buildAndHandOffSequence() {
+    final nodesById = <String, BaseNode>{};
+    for (final child in world.children) {
+      if (child is BaseNode) {
+        nodesById[child.id] = child;
+      }
+    }
+    final sequence = actionSequenceFromDsl(
+      timeline: timeline,
+      nodesById: nodesById,
+    );
+    onSequenceReady?.call(sequence);
   }
 
   @override

@@ -15,6 +15,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'agent_logger.dart';
+
 enum AgentServiceStatus {
   idle,
   starting,
@@ -128,9 +130,11 @@ class AgentServiceManager {
     _setStatus(AgentServiceStatus.starting);
     _lastError = null;
     _stopping = false;
+    AgentLogger.state('manager: starting service at $_serviceUrl');
 
     // Reuse an already-running service instead of spawning a duplicate.
     if (await _isServiceUp()) {
+      AgentLogger.state('manager: reusing existing agent_service on $_serviceUrl');
       _setStatus(AgentServiceStatus.ready);
       return;
     }
@@ -138,6 +142,8 @@ class AgentServiceManager {
     try {
       final process = await _spawnAgentService();
       _process = process;
+      AgentLogger.state(
+          'manager: spawned agent_service (pid=${process.pid}) in $_serviceDir');
 
       _forwardStream(process.stdout, 'stdout');
       _forwardStream(process.stderr, 'stderr');
@@ -148,6 +154,7 @@ class AgentServiceManager {
         }
         _process = null;
         _lastError = 'agent_service exited with code $code';
+        AgentLogger.err('manager: agent_service exited with code $code');
         _setStatus(AgentServiceStatus.failed);
         _scheduleFailedRetry();
       });
@@ -157,6 +164,7 @@ class AgentServiceManager {
       _scheduleStartupTimeout();
     } catch (e) {
       _lastError = 'Failed to spawn agent_service: $e';
+      AgentLogger.err('manager: failed to spawn agent_service', e);
       _setStatus(AgentServiceStatus.failed);
       _scheduleFailedRetry();
     }
@@ -260,6 +268,7 @@ class AgentServiceManager {
         _pollTimer = null;
         _startupTimer?.cancel();
         _startupTimer = null;
+        AgentLogger.state('manager: /health responded — service is ready');
         _setStatus(AgentServiceStatus.ready);
       }
     });
@@ -273,6 +282,8 @@ class AgentServiceManager {
       }
       _pollTimer?.cancel();
       _lastError = 'agent_service did not become ready within ${_startupTimeout.inSeconds}s';
+      AgentLogger.err(
+          'manager: agent_service did not become ready within ${_startupTimeout.inSeconds}s');
       _setStatus(AgentServiceStatus.failed);
       _scheduleFailedRetry();
     });
@@ -323,8 +334,9 @@ class AgentServiceManager {
 
   void _forwardStream(Stream<List<int>> stream, String label) {
     stream.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
-      // ignore: avoid_print
-      print('[agent_service $label] $line');
+      // Pipe the agent_service's own stdout/stderr through the logger
+      // so the full log stream stays ordered and tagged.
+      AgentLogger.child(label, line);
     }, onError: (_) {});
   }
 

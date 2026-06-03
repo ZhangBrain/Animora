@@ -6,6 +6,31 @@ import { buildToolCallingPrompt } from '../prompts/tool_calling_prompt';
 import { planValidator } from '../validators/plan_validator';
 import { llmClient } from '../llm/llm_client';
 
+// ============================================================
+// Error classes for outcome categorization
+// ============================================================
+//
+// These are thrown by the tool layer and caught by the node layer
+// (see nodes.ts) which translates them into a typed `error.code` on
+// the graph state. socket_server.ts then maps that code to the right
+// outbound WS event type (`agent.llm.failure`, `agent.llm.timeout`,
+// `agent.internal.error`, ...).
+//
+// Keep these distinct so each can be retried with a different
+// policy: LLM failures often self-heal on retry (transient network
+// blips), LLM timeouts might need a shorter prompt, internal errors
+// are usually deterministic and won't get better with retry.
+
+export class LLMTimeoutError extends Error {
+  readonly code = 'LLM_TIMEOUT' as const;
+  constructor(public readonly timeoutMs: number) {
+    super(`LLM call exceeded ${timeoutMs}ms`);
+    this.name = 'LLMTimeoutError';
+  }
+}
+
+const LLM_CALL_TIMEOUT_MS = 60_000;
+
 // Main tool: Generate complete Animation DSL
 export const generateDSLTool = {
   name: 'generate_animation_dsl',
@@ -90,8 +115,13 @@ export async function callGenerateDSLTool(input: {
     input.capabilities
   );
 
-  // Call LLM
-  const response = await llmClient.complete(fullPrompt);
+  // Call LLM with a per-call timeout. The timer is cleared on either
+  // resolution or rejection so a fast reply doesn't leave a dangling
+  // setTimeout keeping the event loop alive.
+  const response = await withLLMTimeout(
+    llmClient.complete(fullPrompt),
+    LLM_CALL_TIMEOUT_MS,
+  );
 
   // Extract text from response (handle array response format and thinking blocks)
   let text = '';
@@ -170,6 +200,23 @@ export function callRepairDSLTool(input: {
         }
         break;
 
+      case 'TARGET_NOT_FOUND':
+        if (dsl.timeline && Array.isArray(dsl.timeline)) {
+          // Build a set of object ids actually present in some scene.
+          const scenes = (dsl.scenes as Array<{ objects?: Array<{ id: string }> }>) ?? [];
+          const known = new Set(scenes.flatMap((s) => (s.objects ?? []).map((o) => o.id)));
+          const timeline = dsl.timeline as Array<Record<string, unknown>>;
+          // Only Drop entries we can't salvage — leave a marker
+          // for the dropped-entry array surfaced by dslToSequence.
+          timeline.forEach((entry) => {
+            if (typeof entry.targetId === 'string' && !known.has(entry.targetId)) {
+              delete entry.targetId;
+              repairNotes.push(`Dropped timeline entry with unknown targetId`);
+            }
+          });
+        }
+        break;
+
       case 'SCENE_COUNT_EXCEEDED':
         if (dsl.scenes && Array.isArray(dsl.scenes)) {
           const scenes = dsl.scenes as Array<Record<string, unknown>>;
@@ -219,4 +266,27 @@ export function callRepairDSLTool(input: {
     repairedDSL: dsl,
     repairNotes: repairNotes.join('; '),
   };
+}
+
+// ============================================================
+// Helpers
+// ============================================================
+
+/**
+ * Race a promise against a timeout. If the timeout fires first, the
+ * promise is rejected with `LLMTimeoutError` (so the caller can
+ * distinguish it from a regular LLM error and emit `agent.llm.timeout`
+ * on the wire). The timer is always cleared — on resolution, on
+ * rejection, and on timeout — so we don't leak setTimeouts.
+ */
+async function withLLMTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new LLMTimeoutError(ms)), ms);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
